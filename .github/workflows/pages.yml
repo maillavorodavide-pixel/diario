@@ -1,0 +1,31 @@
+name: Pubblica Diario ISIA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 */3 * * *"
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - name: Scarica la pagina aggiornata del diario
+        run: |
+          mkdir site
+          curl -fsSL "https://script.google.com/macros/s/AKfycbyEGMhwzD8O7ppAKVn43ksxc1OIW-0ZYqidBr2v_0qHsFqyCFk7wHkueWFyVIk312K_UQ/exec?pages=1" -o site/index.html
+          grep -q gpGate site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: d
+        uses: actions/deploy-pages@v4
