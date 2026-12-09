@@ -1,17 +1,19 @@
 name: Pubblica Diario ISIA
+# Scarica dal server del diario tutti i file del sito (pagina, icone, anteprima, file per offline e notifiche)
+# e li pubblica su GitHub Pages. Controlla ogni 10 minuti e pubblica solo se qualcosa è cambiato.
 on:
   workflow_dispatch:
   push:
     branches: [main]
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "*/10 * * * *"
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -19,13 +21,45 @@ jobs:
       name: github-pages
       url: ${{ steps.d.outputs.page_url }}
     steps:
-      - name: Scarica la pagina aggiornata del diario
+      - uses: actions/checkout@v4
+      - id: get
+        name: Scarica il sito aggiornato
         run: |
-          mkdir site
-          curl -fsSL "https://script.google.com/macros/s/AKfycbyEGMhwzD8O7ppAKVn43ksxc1OIW-0ZYqidBr2v_0qHsFqyCFk7wHkueWFyVIk312K_UQ/exec?pages=1" -o site/index.html
-          grep -q gpGate site/index.html
-      - uses: actions/upload-pages-artifact@v3
+          curl -fsSL --retry 3 --retry-delay 5 "https://script.google.com/macros/s/AKfycbyEGMhwzD8O7ppAKVn43ksxc1OIW-0ZYqidBr2v_0qHsFqyCFk7wHkueWFyVIk312K_UQ/exec?pages=files" -o files.json
+          python3 - <<'PY'
+          import json, base64, os, hashlib
+          files = json.load(open("files.json"))["files"]
+          os.makedirs("site", exist_ok=True)
+          h = hashlib.sha256()
+          for name in sorted(files):
+              assert "/" not in name and not name.startswith("."), name
+              f = files[name]
+              data = base64.b64decode(f["b"]) if "b" in f else f["t"].encode("utf-8")
+              open(os.path.join("site", name), "wb").write(data)
+              h.update(name.encode()); h.update(data)
+          assert b"gpGate" in open("site/index.html", "rb").read()
+          open("site/version.txt", "w").write(h.hexdigest()[:16])
+          open(os.environ["GITHUB_OUTPUT"], "a").write("hash=" + h.hexdigest()[:16] + "\n")
+          PY
+      - id: chk
+        name: Controlla se è cambiato qualcosa
+        run: |
+          live=$(curl -fsSL "https://maillavorodavide-pixel.github.io/diario/version.txt?t=$(date +%s)" || true)
+          if [ "$live" = "${{ steps.get.outputs.hash }}" ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "same=1" >> "$GITHUB_OUTPUT"; echo "Niente di nuovo"; fi
+      - if: steps.chk.outputs.same != '1'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
-      - id: d
+      - if: steps.chk.outputs.same != '1'
+        id: d
         uses: actions/deploy-pages@v4
+      - name: Tieni attivo il controllo automatico
+        if: github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 40 * 86400 )) ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Tiene attivo l'aggiornamento automatico del sito"
+            git push
+          fi
